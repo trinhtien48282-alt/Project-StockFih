@@ -13,21 +13,30 @@ def _undeveloped(board: chess.Board, color: chess.Color) -> int:
     return count
 
 
-def _side(board: chess.Board, color: chess.Color) -> int:
+def _side(
+    board: chess.Board,
+    color: chess.Color,
+    home_cp: int = HOME_CP,
+    early_queen_cp: int = EARLY_QUEEN_CP,
+) -> int:
     home = chess.square(3, 0 if color == chess.WHITE else 7)  # d1 or d8
     queens = board.pieces(chess.QUEEN, color)
     count = _undeveloped(board, color)
-    score = -HOME_CP * count
+    score = -home_cp * count
     if queens and home not in queens and count >= 2:
-        score -= EARLY_QUEEN_CP
+        score -= early_queen_cp
     return score
 
 
-def development(board: chess.Board) -> int:
+def development(
+    board: chess.Board, home_cp: int = HOME_CP, early_queen_cp: int = EARLY_QUEEN_CP
+) -> int:
     # White minus Black, in centipawns. Opening only: off once queens are gone (same
     # middlegame test as pst.py and king_safety.py).
     # shortcut: judged from piece squares, not move number, so a position loaded from a
     # FEN with pieces at home counts as undeveloped. Rooks and castling are not scored here.
     if not board.queens:
         return 0
-    return _side(board, chess.WHITE) - _side(board, chess.BLACK)
+    return _side(board, chess.WHITE, home_cp, early_queen_cp) - _side(
+        board, chess.BLACK, home_cp, early_queen_cp
+    )

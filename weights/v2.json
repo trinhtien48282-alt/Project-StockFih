@@ -1,0 +1,11 @@
+{
+  "version": "v1",
+  "attack_cp": 10,
+  "move_cp": 2,
+  "shield_cp": 10,
+  "doubled_cp": 15,
+  "isolated_cp": 15,
+  "passed_cp": [0, 5, 10, 20, 40, 70, 120, 0],
+  "home_cp": 10,
+  "early_queen_cp": 15
+}

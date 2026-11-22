@@ -8,7 +8,7 @@ def _attacks(board: chess.Board, color: chess.Color) -> int:
     return sum(len(board.attackers(color, square)) for square in CENTER)
 
 
-def center_control(board: chess.Board) -> int:
+def center_control(board: chess.Board, attack_cp: int = ATTACK_CP) -> int:
     # White minus Black, in centipawns, from how many pieces and pawns hit d4, d5, e4, e5.
     # shortcut: attacks only. Occupying the center is not rewarded yet.
-    return ATTACK_CP * (_attacks(board, chess.WHITE) - _attacks(board, chess.BLACK))
+    return attack_cp * (_attacks(board, chess.WHITE) - _attacks(board, chess.BLACK))

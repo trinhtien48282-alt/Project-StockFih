@@ -11,6 +11,6 @@ def _count(board: chess.Board, color: chess.Color) -> int:
     return probe.pseudo_legal_moves.count()
 
 
-def mobility(board: chess.Board) -> int:
+def mobility(board: chess.Board, move_cp: int = MOVE_CP) -> int:
     # White minus Black, in centipawns, from how many moves each side could play.
-    return MOVE_CP * (_count(board, chess.WHITE) - _count(board, chess.BLACK))
+    return move_cp * (_count(board, chess.WHITE) - _count(board, chess.BLACK))
