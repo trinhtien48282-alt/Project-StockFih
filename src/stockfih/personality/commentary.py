@@ -23,7 +23,8 @@ from stockfih.personality.game_phase import Phase
 
 MODES = ("toxic_comedian", "professional", "silent")
 SPEAKERS = ("player", "stockfih", "game")  # who moved; "game" = facts about the whole game
-FIELDS = {"san", "ply", "captured", "winner", "reason", "loss", "text", "country", "origin"}
+FIELDS = {"san", "ply", "captured", "winner", "reason", "loss", "text", "country", "origin", "count"}
+MEMORY_PATH = Path(__file__).resolve().parent.parent / "resources" / "dialogue_memory.json"
 IDENTITY_PATH = Path(__file__).resolve().parent.parent / "resources" / "dialogue_identity.json"
 DIALOGUE_PATH = Path(__file__).resolve().parent.parent / "resources" / "dialogue.json"
 CONTEXT_PATH = Path(__file__).resolve().parent.parent / "resources" / "dialogue_context.json"
@@ -58,6 +59,9 @@ PRIORITY = (
     EventKind.IDENTITY_MISMATCH,
     EventKind.IDENTITY_MATCH,
     EventKind.OPENING,
+    EventKind.REPEATED_OPENING,
+    EventKind.LOSS_STREAK,
+    EventKind.WIN_STREAK,
     EventKind.MOVE,
 )
 
@@ -155,7 +159,7 @@ def load_dialogue(path: Path | None = None, profanity: str = "clean") -> dict:
         return data
     data = _read(DIALOGUE_PATH)
     check_dialogue(data)
-    extras = [CONTEXT_PATH, IDENTITY_PATH]
+    extras = [CONTEXT_PATH, IDENTITY_PATH, MEMORY_PATH]
     if profanity in ("mild", "spicy"):
         extras.append(MILD_PATH)
     if profanity == "spicy":
@@ -190,6 +194,8 @@ def _values(event: GameEvent | FactEvent) -> dict[str, object]:
             values["country"] = event.country
         if event.origin:
             values["origin"] = event.origin
+        if event.count:
+            values["count"] = event.count
     return values
 
 

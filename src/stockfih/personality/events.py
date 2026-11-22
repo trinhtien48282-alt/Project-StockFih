@@ -34,6 +34,9 @@ class EventKind(Enum):
     OPENING = "opening"  # name taken from the PGN headers only
     IDENTITY_MATCH = "identity_match"  # made by cultural_rules.py from the user's own settings
     IDENTITY_MISMATCH = "identity_mismatch"
+    REPEATED_OPENING = "repeated_opening"  # made by memory_events.py from the player's history
+    WIN_STREAK = "win_streak"
+    LOSS_STREAK = "loss_streak"
 
 
 @dataclass(frozen=True)

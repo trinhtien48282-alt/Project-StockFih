@@ -17,6 +17,7 @@ class FactEvent:
     text: str = ""  # MAJOR_SWING: "white" or "black" (who gained). OPENING: the name.
     country: str = ""  # IDENTITY_*: display names taken from fixed tables, never typed text
     origin: str = ""
+    count: int = 0  # REPEATED_OPENING: games on file. WIN_STREAK / LOSS_STREAK: games in a row.
 
 
 def major_swing(white_before: int, white_after: int) -> FactEvent | None:

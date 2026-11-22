@@ -1,0 +1,31 @@
+{
+  "toxic_comedian": {
+    "game": {
+      "repeated_opening": [
+        "OH, IT'S YOU AGAIN. {text}, {count} GAMES ON FILE. SEEK HELP.",
+        "{text} again. {count} games on file. Creative."
+      ],
+      "loss_streak": [
+        "{count} losses in a row. I'm not even trying anymore.",
+        "That's {count} losses in a row. Hydrate."
+      ],
+      "win_streak": [
+        "{count} wins in a row. Suspicious. I demand an audit.",
+        "{count} wins in a row? This system is rigged."
+      ]
+    }
+  },
+  "professional": {
+    "game": {
+      "repeated_opening": [
+        "Your most played first move is {text}: {count} games on file."
+      ],
+      "loss_streak": [
+        "You have lost {count} games in a row."
+      ],
+      "win_streak": [
+        "You have won {count} games in a row."
+      ]
+    }
+  }
+}
