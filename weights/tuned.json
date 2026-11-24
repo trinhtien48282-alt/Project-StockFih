@@ -1,0 +1,20 @@
+{
+  "version": "tune-2",
+  "attack_cp": 5,
+  "move_cp": 2,
+  "shield_cp": 8,
+  "doubled_cp": 15,
+  "isolated_cp": 13,
+  "passed_cp": [
+    0,
+    5,
+    10,
+    20,
+    40,
+    70,
+    120,
+    0
+  ],
+  "home_cp": 10,
+  "early_queen_cp": 15
+}
