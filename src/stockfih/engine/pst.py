@@ -83,21 +83,35 @@ TABLES = {
 }
 
 
+def _sum(bb: int, table: tuple[int, ...], flip: bool) -> int:
+    # Adds the table value of every square set in `bb`. Tables start at a8 (index 0);
+    # python-chess squares start at a1 (0). White flips the rank (square ^ 56). Black sees the
+    # mirror image, so it uses the square as is.
+    total = 0
+    while bb:
+        low = bb & -bb
+        bb ^= low
+        sq = low.bit_length() - 1
+        total += table[sq ^ 56] if flip else table[sq]
+    return total
+
+
 def positional(board: chess.Board) -> int:
     # White minus Black, in centipawns, from piece placement only.
     # shortcut: endgame = no queens on the board (picks the king table). A smooth blend
     # between the two king tables is better; upgrade when tuning in Phase 14.
+    # Walks the piece bitboards directly (Phase 14.6); same result as going through piece_map().
     endgame = not board.queens
+    white = board.occupied_co[chess.WHITE]
+    black = board.occupied_co[chess.BLACK]
     total = 0
-    for square, piece in board.piece_map().items():
-        if piece.piece_type == chess.KING:
-            table = KING_ENDGAME if endgame else KING_MIDDLEGAME
-        else:
-            table = TABLES[piece.piece_type]
-        # Tables start at a8 (index 0); python-chess squares start at a1 (0).
-        # White: flip the rank (square ^ 56). Black sees the mirror image, so it uses the square as is.
-        if piece.color == chess.WHITE:
-            total += table[square ^ 56]
-        else:
-            total -= table[square]
+    for bb, table in (
+        (board.pawns, PAWN),
+        (board.knights, KNIGHT),
+        (board.bishops, BISHOP),
+        (board.rooks, ROOK),
+        (board.queens, QUEEN),
+        (board.kings, KING_ENDGAME if endgame else KING_MIDDLEGAME),
+    ):
+        total += _sum(bb & white, table, True) - _sum(bb & black, table, False)
     return total

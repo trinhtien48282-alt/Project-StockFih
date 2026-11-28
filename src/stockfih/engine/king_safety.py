@@ -10,13 +10,13 @@ def _shield(board: chess.Board, color: chess.Color, shield_cp: int = SHIELD_CP) 
         return 0
     file, rank = chess.square_file(king), chess.square_rank(king)
     step = 1 if color == chess.WHITE else -1
-    pawns = board.pieces(chess.PAWN, color)
+    pawns = board.pawns & board.occupied_co[color]  # bit test below, no SquareSet (Phase 14.6)
     count = 0
     for r in (rank + step, rank + 2 * step):
         if not 0 <= r <= 7:
             continue
         for f in (file - 1, file, file + 1):
-            if 0 <= f <= 7 and chess.square(f, r) in pawns:
+            if 0 <= f <= 7 and (pawns >> chess.square(f, r)) & 1:
                 count += 1
     return shield_cp * count
 

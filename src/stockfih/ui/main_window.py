@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import chess
 from PySide6.QtCore import QByteArray, QSettings, QStandardPaths, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -19,6 +20,7 @@ from stockfih.profiles.statistics import compute
 from stockfih.ui.app_theme import apply_theme
 from stockfih.ui.avatar import load_avatar, save_avatar
 from stockfih.ui.chesscom_dialog import ChessComDialog
+from stockfih.ui.engine_player import EnginePlayer
 from stockfih.ui.leaderboard_dialog import LeaderboardDialog
 from stockfih.ui.chessboard import BoardWidget
 from stockfih.ui.games_dialog import ask_chesscom_pgn
@@ -37,6 +39,8 @@ from stockfih.ui.sidebar import Sidebar
 from stockfih.ui.sounds import Sounds
 from stockfih.ui.themes import PIECE_THEMES, SQUARE_THEMES
 
+DEFAULT_VS_ENGINE = False  # StockFih as the opponent, until a profile chooses otherwise
+
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
@@ -53,6 +57,7 @@ class MainWindow(QMainWindow):
             "piece": next(iter(PIECE_THEMES)),
         }
         self.personality = PersonalitySettings()
+        self.vs_engine = DEFAULT_VS_ENGINE
         self._color_actions: dict[str, QAction] = {}
         self._last_saved: str | None = None  # PGN of the last game written to history
         self.game = Game()
@@ -61,9 +66,13 @@ class MainWindow(QMainWindow):
         self.sounds.set_volume(self.settings.value("volume", 60, type=int))
         self.sidebar = Sidebar()
         self.sidebar.setFixedWidth(240)
+        self.engine_player = EnginePlayer(self)
         self.board.changed.connect(self._refresh)
         self.board.moved.connect(self._play_move_sound)
         self.board.moved.connect(self._record_game)
+        self.engine_player.move_ready.connect(self._play_engine_move)
+        self.engine_player.failed.connect(self._engine_failed)
+        self.engine_player.thinking_changed.connect(self._show_info)
 
         file_menu = self.menuBar().addMenu("File")
         for label, key, slot in (
@@ -90,6 +99,10 @@ class MainWindow(QMainWindow):
             color_group.addAction(action)
             color_menu.addAction(action)
             self._color_actions[color] = action
+        self._engine_action = profile_menu.addAction("Play against StockFih")
+        self._engine_action.setCheckable(True)
+        self._engine_action.setShortcut(QKeySequence("Ctrl+E"))
+        self._engine_action.triggered.connect(self._toggle_engine)
         profile_menu.addAction("Game history...").triggered.connect(self._show_history)
         profile_menu.addAction("Statistics...").triggered.connect(self._show_stats)
         profile_menu.aboutToShow.connect(self._fill_switch_menu)
@@ -143,6 +156,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.settings.setValue("geometry", self.saveGeometry())
+        self.engine_player.shutdown()  # wait for a search in progress, so no thread outlives us
         self.store.close()
         super().closeEvent(event)
 
@@ -174,6 +188,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue("profile", profile.id)
         self._apply_prefs()
         self._show_profile()
+        self._sync_engine()  # this profile may play against StockFih, or as the other colour
 
     def _fill_switch_menu(self) -> None:
         self._switch_menu.clear()
@@ -224,8 +239,9 @@ class MainWindow(QMainWindow):
         self.board.refresh()
 
     def _record_game(self) -> None:
-        # Runs after the player's move on the board. Only games finished by a move are recorded:
-        # stepping to the end of an imported game with Redo is not a played game.
+        # Runs after a move on the board (the player's, or StockFih's reply). Only games finished
+        # by a move are recorded: stepping to the end of an imported game with Redo is not a
+        # played game.
         if self.game.outcome() is None:
             return
         pgn = self.game.export_pgn()
@@ -298,6 +314,10 @@ class MainWindow(QMainWindow):
             self.choice[key] = name if name in themes else next(iter(themes))
         self.board.animate = self.store.pref(self.profile.id, "animate", "1") == "1"
         self.sounds.enabled = self.store.pref(self.profile.id, "sound", "1") == "1"
+        self.vs_engine = (
+            self.store.pref(self.profile.id, "vs_engine", "1" if DEFAULT_VS_ENGINE else "0") == "1"
+        )
+        self._engine_action.setChecked(self.vs_engine)
         self.personality = PersonalitySettings.from_json(self.store.pref(self.profile.id, "personality"))
         self._color_actions[self._color()].setChecked(True)
         self._apply_themes()
@@ -308,6 +328,7 @@ class MainWindow(QMainWindow):
 
     def _set_color(self, color: str) -> None:
         self.store.set_pref(self.profile.id, "color", color)
+        self._sync_engine()  # StockFih now plays the other side
 
     def _show_stats(self) -> None:
         games = self.store.games(self.profile.id)
@@ -322,6 +343,53 @@ class MainWindow(QMainWindow):
         self.board.set_themes(
             SQUARE_THEMES[self.choice["square"]], PIECE_THEMES[self.choice["piece"]]
         )
+
+    # --- StockFih as the opponent ---
+
+    def _human_color(self) -> chess.Color:
+        return chess.WHITE if self._color() == "white" else chess.BLACK
+
+    def _engine_due(self) -> bool:
+        # StockFih moves when it is on, the game is not over, it is its side's turn, and the
+        # player is not stepping through moves: after Undo, Redo is available and StockFih waits,
+        # so Undo goes back instead of the engine instantly moving again.
+        # shortcut: reads Game._redo. Add Game.can_redo if more of the UI needs it.
+        return (
+            self.vs_engine
+            and not self.game._redo
+            and self.game.outcome() is None
+            and self.game.board.turn != self._human_color()
+        )
+
+    def _sync_engine(self) -> None:
+        # Call after anything that can change whose move it is. Asks the engine for a move, or
+        # cancels the request, and locks the board while StockFih is to move.
+        due = self._engine_due()
+        self.board.setEnabled(not due)
+        if due:
+            self.engine_player.request(self.game.board)
+        else:
+            self.engine_player.cancel()
+
+    def _toggle_engine(self, on: bool) -> None:
+        self._flag("vs_engine", self, "vs_engine", on)
+        self._sync_engine()
+
+    def _play_engine_move(self, move: chess.Move) -> None:
+        # The position may have changed while the engine thought; never play a stale move.
+        if not self._engine_due() or move not in self.game.board.legal_moves:
+            return
+        self.game.move(move.from_square, move.to_square, move.promotion)
+        self.board.refresh(animate=True)
+        self._play_move_sound()
+        self._record_game()
+
+    def _engine_failed(self, message: str) -> None:
+        # Switch StockFih off so the board is never left locked on its turn.
+        self._engine_action.setChecked(False)
+        self._flag("vs_engine", self, "vs_engine", False)
+        self._sync_engine()
+        QMessageBox.warning(self, "StockFih", f"The engine failed, so it was switched off.\n{message}")
 
     # --- game ---
 
@@ -389,8 +457,15 @@ class MainWindow(QMainWindow):
             return
         self._refresh()
 
+    def _show_info(self, _thinking: bool = False) -> None:
+        status = self.game.status()
+        if self.engine_player.thinking:
+            status += "\nStockFih is thinking..."
+        self.sidebar.set_info(status, self.game.history_text())
+
     def _refresh(self) -> None:
         if not self.game.board.move_stack:
             self._last_saved = None  # fresh game: its finish is a new record
         self.setWindowTitle(self.game.title())
-        self.sidebar.set_info(self.game.status(), self.game.history_text())
+        self._show_info()
+        self._sync_engine()

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from stockfih.engine import training_log
@@ -33,7 +35,7 @@ def test_scalar_row():
 
 def test_passed_cp_row():
     rec = log_record(_row("passed_cp", DEFAULT_WEIGHTS.passed_cp), DEFAULT_WEIGHTS, "r1", CONDITIONS)
-    assert rec["weights"]["passed_cp"] == [0] * 8
+    assert tuple(rec["weights"]["passed_cp"]) == (0,) * 8
     assert rec["change"] == "passed_cp: all to 0"
 
 
@@ -42,6 +44,6 @@ def test_round_trip_and_table(tmp_path):
     rec = log_record(_row("move_cp", 2), DEFAULT_WEIGHTS, "r1", CONDITIONS)
     training_log.append(path, rec)
     rows = training_log.read_records(path)
-    assert rows == [rec]
+    assert rows == [json.loads(json.dumps(rec))]  # JSON turns tuples into lists
     table = training_log.format_table(rows)
     assert "ablation" in table and "move_cp: 2 to 0" in table

@@ -12,6 +12,7 @@ SHORTCUTS = (
     ("Ctrl+L", "Load FEN"),
     ("Ctrl+Shift+C", "Copy FEN"),
     ("Ctrl+I", "Game info"),
+    ("Ctrl+E", "Play against StockFih"),
     ("Ctrl+,", "Settings"),
     ("F1", "This list"),
 )

@@ -6,6 +6,31 @@ ISOLATED_CP = 15  # per pawn with no friendly pawn on a neighboring file
 PASSED_CP = (0, 5, 10, 20, 40, 70, 120, 0)
 # All values are starting points to tune in Phase 14.
 
+# Masks built once (Phase 14.6). Same meaning as the old per-pawn loops:
+#   _NEIGHBORS[file]  the two files beside it
+#   _AHEAD[color][sq] squares on the pawn's own file and the two beside it, strictly in front
+#                     of it (higher ranks for White, lower for Black). An enemy pawn on one of
+#                     them blocks it; an enemy pawn on the same rank does not.
+_FILES = chess.BB_FILES
+_NEIGHBORS = tuple(
+    (_FILES[f - 1] if f > 0 else 0) | (_FILES[f + 1] if f < 7 else 0) for f in range(8)
+)
+
+
+def _ahead(color: chess.Color) -> tuple[int, ...]:
+    masks = []
+    for sq in chess.SQUARES:
+        file, rank = chess.square_file(sq), chess.square_rank(sq)
+        if color == chess.WHITE:
+            ranks = chess.BB_ALL & ~((1 << (8 * (rank + 1))) - 1)
+        else:
+            ranks = (1 << (8 * rank)) - 1
+        masks.append((_FILES[file] | _NEIGHBORS[file]) & ranks)
+    return tuple(masks)
+
+
+_AHEAD = {chess.WHITE: _ahead(chess.WHITE), chess.BLACK: _ahead(chess.BLACK)}
+
 
 def _side(
     board: chess.Board,
@@ -14,30 +39,26 @@ def _side(
     isolated_cp: int = ISOLATED_CP,
     passed_cp: tuple[int, ...] = PASSED_CP,
 ) -> int:
-    pawns = list(board.pieces(chess.PAWN, color))
-    enemy = list(board.pieces(chess.PAWN, not color))
-    per_file = [0] * 8
-    for square in pawns:
-        per_file[chess.square_file(square)] += 1
-
+    pawns = board.pawns & board.occupied_co[color]
+    enemy = board.pawns & board.occupied_co[not color]
     score = 0
-    for count in per_file:
-        if count > 1:
-            score -= doubled_cp * (count - 1)
-    for square in pawns:
-        file, rank = chess.square_file(square), chess.square_rank(square)
-        has_neighbor = (file > 0 and per_file[file - 1] > 0) or (file < 7 and per_file[file + 1] > 0)
-        if not has_neighbor:
+    for file_mask in _FILES:
+        extra = (pawns & file_mask).bit_count() - 1
+        if extra > 0:
+            score -= doubled_cp * extra
+    ahead = _AHEAD[color]
+    white = color == chess.WHITE
+    bb = pawns
+    while bb:
+        low = bb & -bb
+        bb ^= low
+        sq = low.bit_length() - 1
+        if not pawns & _NEIGHBORS[sq & 7]:
             score -= isolated_cp
         # Passed: no enemy pawn in front of it on its own file or a neighboring one.
-        # An enemy pawn on the same rank (beside it) does not block.
-        blocked = any(
-            abs(chess.square_file(e) - file) <= 1
-            and (chess.square_rank(e) > rank if color == chess.WHITE else chess.square_rank(e) < rank)
-            for e in enemy
-        )
-        if not blocked:
-            score += passed_cp[rank if color == chess.WHITE else 7 - rank]
+        if not enemy & ahead[sq]:
+            rank = sq >> 3
+            score += passed_cp[rank if white else 7 - rank]
     return score
 
 

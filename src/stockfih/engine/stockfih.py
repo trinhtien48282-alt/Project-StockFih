@@ -40,10 +40,18 @@ DIFFICULTIES = {
 
 
 def material(board: chess.Board) -> int:
-    # White minus Black, in centipawns.
-    return sum(
-        value * (len(board.pieces(piece, chess.WHITE)) - len(board.pieces(piece, chess.BLACK)))
-        for piece, value in VALUES.items()
+    # White minus Black, in centipawns. Counts the bits of each piece bitboard (Phase 14.6b);
+    # same result as summing len(board.pieces(...)). The king is left out: its value is 0.
+    white = board.occupied_co[chess.WHITE]
+    black = board.occupied_co[chess.BLACK]
+    pawns, knights, bishops = board.pawns, board.knights, board.bishops
+    rooks, queens = board.rooks, board.queens
+    return (
+        VALUES[chess.PAWN] * ((pawns & white).bit_count() - (pawns & black).bit_count())
+        + VALUES[chess.KNIGHT] * ((knights & white).bit_count() - (knights & black).bit_count())
+        + VALUES[chess.BISHOP] * ((bishops & white).bit_count() - (bishops & black).bit_count())
+        + VALUES[chess.ROOK] * ((rooks & white).bit_count() - (rooks & black).bit_count())
+        + VALUES[chess.QUEEN] * ((queens & white).bit_count() - (queens & black).bit_count())
     )
 
 
