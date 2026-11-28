@@ -19,7 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, nargs="+", default=[1, 2, 4, 6, 8])
     parser.add_argument("--runs", type=int, default=2, help="repeats per worker count; median is shown")
     parser.add_argument("--depth", type=int, default=2)
-    parser.add_argument("--terms", type=int, default=3, help="how many terms (first N of the 9)")
+    parser.add_argument("--terms", type=int, default=3, help="how many terms (first N of the 8)")
     parser.add_argument("--openings", type=int, default=len(OPENINGS))
     parser.add_argument("--max-plies", type=int, default=60)
     parser.add_argument("--seed", type=int, default=1)

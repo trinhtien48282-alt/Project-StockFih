@@ -5,12 +5,15 @@
 #   uv run python scripts\ablate.py --terms move_cp shield_cp --start weights\tuned.json --seed 1
 # Low score = the engine leans on that term. Few games = noisy. This is NOT an ELO.
 # --workers: game processes. Default 4 (= physical cores). Do not run pytest at the same time.
+# Every finished term is also appended to the training log (--log), see scripts\history.py.
 import argparse
 import os
 import sys
 import time
+from pathlib import Path
 
-from stockfih.engine.ablation import TERMS, AblationRow, format_table, run
+from stockfih.engine import training_log
+from stockfih.engine.ablation import TERMS, AblationRow, format_table, log_record, run
 from stockfih.engine.match import OPENINGS
 from stockfih.engine.weights import DEFAULT_WEIGHTS, load_weights
 
@@ -25,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--start", help="weights JSON file to use as the base (default: built-in)")
     parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--seed", type=int, help="repeatable games (same table for any --workers)")
+    parser.add_argument("--log", default=str(training_log.DEFAULT_PATH), help="training log file")
     args = parser.parse_args(argv)
     if args.depth < 1 or args.repeats < 1 or args.workers < 1:
         parser.error("depth, repeats and workers must be at least 1")
@@ -35,9 +39,25 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         parser.error(str(error))
 
+    log_path = Path(args.log)
+    run_id = training_log.new_run_id()
+    conditions = {
+        "depth": args.depth,
+        "openings": args.openings,
+        "repeats": args.repeats,
+        "games": 2 * args.openings * args.repeats,  # per term
+        "max_plies": args.max_plies,
+        "workers": args.workers,
+        "seed": args.seed,
+    }
+
     def show(row: AblationRow) -> None:
         s = row.summary
         print(f"{row.term:<14} +{s.wins} ={s.draws} -{s.losses}  score {s.score:.1%}", flush=True)
+        try:
+            training_log.append(log_path, log_record(row, base, run_id, conditions))
+        except OSError as error:  # a log problem must not stop a long run
+            print(f"Could not write the log: {error}", file=sys.stderr)
 
     start = time.perf_counter()
     rows = run(

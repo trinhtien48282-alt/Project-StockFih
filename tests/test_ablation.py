@@ -8,7 +8,7 @@ from stockfih.engine.weights import DEFAULT_WEIGHTS
 def test_terms_cover_every_weight_but_version():
     assert "version" not in TERMS
     assert "passed_cp" in TERMS
-    assert len(TERMS) == len(set(TERMS)) == 9
+    assert len(TERMS) == len(set(TERMS)) == 8
 
 
 @pytest.mark.parametrize("term", TERMS)

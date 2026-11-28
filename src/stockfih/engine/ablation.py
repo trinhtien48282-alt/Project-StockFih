@@ -3,6 +3,7 @@ from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 
+from stockfih.engine import training_log
 from stockfih.engine.match import (
     MAX_PLIES,
     OPENINGS,
@@ -130,3 +131,19 @@ def format_table(rows: list[AblationRow]) -> str:
         was = str(list(r.base_value)) if isinstance(r.base_value, tuple) else str(r.base_value)
         lines.append(f"{r.term:<14}{was:>22}{s.wins:>4}{s.draws:>4}{s.losses:>4}{score:>8}")
     return "\n".join(lines)
+
+
+def log_record(row: AblationRow, base: EvalWeights, run: str, conditions: dict) -> dict:
+    # One training-log row (Phase 14.4 format) for a finished term: the zeroed weights (A)
+    # against the base (B).
+    was = "all" if isinstance(row.base_value, tuple) else row.base_value
+    return training_log.make_record(
+        "ablation",
+        run,
+        conditions,
+        zeroed(base, row.term),
+        score=row.summary.score,
+        summary=row.summary,
+        against=base,
+        change=f"{row.term}: {was} to 0",
+    )

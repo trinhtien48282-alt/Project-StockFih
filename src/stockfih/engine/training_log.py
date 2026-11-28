@@ -16,7 +16,7 @@ from stockfih.engine.weights import EvalWeights
 # enough to be slow to read.
 
 DEFAULT_PATH = Path("training") / "log.jsonl"
-KINDS = ("tune_round", "final_check", "noise_match")
+KINDS = ("tune_round", "final_check", "noise_match", "ablation")
 
 
 def new_run_id() -> str:
