@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -20,7 +21,12 @@ from stockfih.profiles.statistics import compute
 from stockfih.ui.app_theme import apply_theme
 from stockfih.ui.avatar import load_avatar, save_avatar
 from stockfih.ui.chesscom_dialog import ChessComDialog
-from stockfih.ui.engine_player import EnginePlayer
+from stockfih.ui.engine_player import (
+    DEFAULT_DIFFICULTY,
+    DEFAULT_MIN_THINK,
+    DIFFICULTY_NAMES,
+    EnginePlayer,
+)
 from stockfih.ui.leaderboard_dialog import LeaderboardDialog
 from stockfih.ui.chessboard import BoardWidget
 from stockfih.ui.games_dialog import ask_chesscom_pgn
@@ -41,6 +47,23 @@ from stockfih.ui.themes import PIECE_THEMES, SQUARE_THEMES
 
 DEFAULT_VS_ENGINE = False  # StockFih as the opponent, until a profile chooses otherwise
 
+# StockFih menu choices: (label, stored text). The stored text is what the profile keeps; a
+# stored value that is not in the list falls back to the default (stored data is external).
+_DIFFICULTY_OPTIONS = tuple((name, name) for name in DIFFICULTY_NAMES)
+_MIN_THINK_OPTIONS = (("Instant", "0"), ("1 second", "1"), ("2 seconds", "2"), ("3 seconds", "3"))
+_MAX_THINK_OPTIONS = (
+    ("Preset default", ""),
+    ("1 second", "1"),
+    ("2 seconds", "2"),
+    ("5 seconds", "5"),
+    ("10 seconds", "10"),
+)
+_CHOICE_DEFAULTS = {
+    "difficulty": DEFAULT_DIFFICULTY,
+    "think_min": str(int(DEFAULT_MIN_THINK)),
+    "think_max": "",
+}
+
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
@@ -59,6 +82,7 @@ class MainWindow(QMainWindow):
         self.personality = PersonalitySettings()
         self.vs_engine = DEFAULT_VS_ENGINE
         self._color_actions: dict[str, QAction] = {}
+        self._engine_choices: dict[str, list[tuple[QAction, str]]] = {}
         self._last_saved: str | None = None  # PGN of the last game written to history
         self.game = Game()
         self.board = BoardWidget(self.game)
@@ -99,14 +123,20 @@ class MainWindow(QMainWindow):
             color_group.addAction(action)
             color_menu.addAction(action)
             self._color_actions[color] = action
-        self._engine_action = profile_menu.addAction("Play against StockFih")
-        self._engine_action.setCheckable(True)
-        self._engine_action.setShortcut(QKeySequence("Ctrl+E"))
-        self._engine_action.triggered.connect(self._toggle_engine)
         profile_menu.addAction("Game history...").triggered.connect(self._show_history)
         profile_menu.addAction("Statistics...").triggered.connect(self._show_stats)
         profile_menu.aboutToShow.connect(self._fill_switch_menu)
         self._fill_switch_menu()
+
+        stockfih_menu = self.menuBar().addMenu("StockFih")
+        self._engine_action = stockfih_menu.addAction("Play against StockFih")
+        self._engine_action.setCheckable(True)
+        self._engine_action.setShortcut(QKeySequence("Ctrl+E"))
+        self._engine_action.triggered.connect(self._toggle_engine)
+        stockfih_menu.addSeparator()
+        self._add_choices(stockfih_menu, "Difficulty", "difficulty", _DIFFICULTY_OPTIONS)
+        self._add_choices(stockfih_menu, "Think at least", "think_min", _MIN_THINK_OPTIONS)
+        self._add_choices(stockfih_menu, "Think at most", "think_max", _MAX_THINK_OPTIONS)
 
         chesscom_menu = self.menuBar().addMenu("Chess.com")
         chesscom_menu.addAction("Look up player...").triggered.connect(self._chesscom_lookup)
@@ -318,6 +348,11 @@ class MainWindow(QMainWindow):
             self.store.pref(self.profile.id, "vs_engine", "1" if DEFAULT_VS_ENGINE else "0") == "1"
         )
         self._engine_action.setChecked(self.vs_engine)
+        for key, entries in self._engine_choices.items():
+            current = self._engine_choice(key)
+            for action, text in entries:
+                action.setChecked(text == current)
+        self._configure_engine()
         self.personality = PersonalitySettings.from_json(self.store.pref(self.profile.id, "personality"))
         self._color_actions[self._color()].setChecked(True)
         self._apply_themes()
@@ -345,6 +380,40 @@ class MainWindow(QMainWindow):
         )
 
     # --- StockFih as the opponent ---
+
+    def _add_choices(
+        self, menu: QMenu, title: str, key: str, options: tuple[tuple[str, str], ...]
+    ) -> None:
+        # A submenu of radio items. Each item stores its text in the profile under `key`.
+        submenu = menu.addMenu(title)
+        group = QActionGroup(self)
+        entries = []
+        for label, text in options:
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.triggered.connect(lambda _=False, k=key, t=text: self._set_engine_choice(k, t))
+            group.addAction(action)
+            submenu.addAction(action)
+            entries.append((action, text))
+        self._engine_choices[key] = entries
+
+    def _engine_choice(self, key: str) -> str:
+        value = self.store.pref(self.profile.id, key, _CHOICE_DEFAULTS[key])
+        allowed = {text for _action, text in self._engine_choices[key]}
+        return value if value in allowed else _CHOICE_DEFAULTS[key]
+
+    def _set_engine_choice(self, key: str, text: str) -> None:
+        self.store.set_pref(self.profile.id, key, text)
+        self._configure_engine()
+
+    def _configure_engine(self) -> None:
+        # Takes effect from the engine's next search; one in progress is left alone.
+        longest = self._engine_choice("think_max")
+        self.engine_player.configure(
+            self._engine_choice("difficulty"),
+            float(self._engine_choice("think_min")),
+            float(longest) if longest else None,
+        )
 
     def _human_color(self) -> chess.Color:
         return chess.WHITE if self._color() == "white" else chess.BLACK

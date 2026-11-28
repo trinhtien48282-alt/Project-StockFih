@@ -1,8 +1,11 @@
+import time
+
 import chess
 import pytest
 from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
 
-from stockfih.ui.engine_player import EnginePlayer
+from stockfih.engine.stockfih import DIFFICULTIES
+from stockfih.ui.engine_player import DEFAULT_DIFFICULTY, DIFFICULTY_NAMES, EnginePlayer
 
 AFTER_E4 = chess.Board()
 AFTER_E4.push_san("e4")
@@ -17,6 +20,7 @@ def app():
 @pytest.fixture
 def player(app):
     p = EnginePlayer()
+    p.configure("Easy", 0.0, None)  # no artificial delay: tests stay fast
     yield p
     p.shutdown()
 
@@ -29,6 +33,12 @@ def _wait_for(signal, timeout_ms=30000):
     QTimer.singleShot(timeout_ms, loop.quit)
     loop.exec()
     return got
+
+
+def _pause(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
 
 
 def _drain(player):
@@ -106,3 +116,75 @@ def test_can_ask_again_after_an_answer(player):
     player.request(AFTER_E4)
     got = _wait_for(player.move_ready)
     assert got and got[0][0] in AFTER_E4.legal_moves
+
+
+# --- Phase 15.2: difficulty, minimum thinking time, time limit ---
+
+
+def test_difficulty_names_come_from_the_engine_presets():
+    assert DIFFICULTY_NAMES == tuple(DIFFICULTIES)
+    assert DEFAULT_DIFFICULTY in DIFFICULTIES
+
+
+def test_configure_rejects_bad_values(player):
+    with pytest.raises(ValueError):
+        player.configure("Nope", 0.0, None)
+    with pytest.raises(ValueError):
+        player.configure("Easy", -1.0, None)
+    with pytest.raises(ValueError):
+        player.configure("Easy", 0.0, 0.0)
+
+
+def test_settings_reach_the_engine_when_a_search_starts(player):
+    player.configure("Normal", 0.0, 0.25)
+    player.request(chess.Board())
+    assert player._engine.depth == DIFFICULTIES["Normal"]["depth"]
+    assert player._engine.time_limit == 0.25
+    _wait_for(player.move_ready)
+
+
+def test_no_time_limit_keeps_the_preset(player):
+    player.configure("Easy", 0.0, None)
+    player.request(chess.Board())
+    assert player._engine.depth == DIFFICULTIES["Easy"]["depth"]
+    assert player._engine.time_limit == DIFFICULTIES["Easy"]["time_limit"]
+    _wait_for(player.move_ready)
+
+
+def test_min_think_holds_the_move_back(player):
+    player.configure("Easy", 0.6, None)
+    start = time.perf_counter()
+    player.request(chess.Board())
+    got = _wait_for(player.move_ready)
+    elapsed = time.perf_counter() - start
+    assert got
+    assert elapsed >= 0.5
+    assert not player.thinking
+
+
+def test_cancel_during_the_delay_drops_the_move(player):
+    moves = []
+    player.move_ready.connect(moves.append)
+    player.configure("Easy", 0.6, None)
+    player.request(chess.Board())
+    player._pool.waitForDone(30000)  # the search is done, the move is waiting for the delay
+    QCoreApplication.processEvents()
+    assert player.thinking
+    player.cancel()
+    _pause(900)
+    assert moves == []
+    assert not player.thinking
+
+
+def test_new_request_during_the_delay_wins(player):
+    moves = []
+    player.move_ready.connect(moves.append)
+    player.configure("Easy", 0.5, None)
+    player.request(chess.Board())
+    player._pool.waitForDone(30000)
+    QCoreApplication.processEvents()
+    player.request(AFTER_E4)
+    _wait_for(player.move_ready)
+    _pause(700)
+    assert len(moves) == 1
+    assert moves[0] in AFTER_E4.legal_moves
