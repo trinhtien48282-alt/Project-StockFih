@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from concurrent.futures import Executor
 from dataclasses import dataclass
 
 import chess
@@ -90,24 +91,48 @@ def _opening_board(line: tuple[str, ...]) -> chess.Board:
     return board
 
 
+def _play_one(job: tuple) -> GameResult:
+    # One game of a match. Module level, so a process pool can pickle it.
+    make_a, make_b, index, line, a_is_white, max_plies = job
+    a, b = make_a(), make_b()
+    white, black = (a, b) if a_is_white else (b, a)
+    result, plies, adjudicated = play_game(white, black, _opening_board(line), max_plies)
+    return GameResult(index, a_is_white, result, plies, adjudicated)
+
+
 def play_match(
     make_a: Callable[[], Engine],
     make_b: Callable[[], Engine],
     openings: tuple[tuple[str, ...], ...] = OPENINGS,
     max_plies: int = MAX_PLIES,
     on_game: Callable[[GameResult], None] | None = None,
+    executor: Executor | None = None,
 ) -> list[GameResult]:
     # Each opening twice: A as White, then A as Black. Fresh engines per game, so a
     # transposition table from one game cannot carry into the next.
-    results = []
-    for index, line in enumerate(openings):
-        start = _opening_board(line)
-        for a_is_white in (True, False):
-            a, b = make_a(), make_b()
-            white, black = (a, b) if a_is_white else (b, a)
-            result, plies, adjudicated = play_game(white, black, start, max_plies)
-            game = GameResult(index, a_is_white, result, plies, adjudicated)
+    # Results and `on_game` calls are always in that order. With an `executor` the games run
+    # in parallel (a ProcessPoolExecutor: Python threads share one core). Then `make_a` and
+    # `make_b` must be picklable, so use functools.partial(StockFihEngine, ...), not a lambda.
+    # Without one the games run here, one after another.
+    jobs = [
+        (make_a, make_b, index, line, a_is_white, max_plies)
+        for index, line in enumerate(openings)
+        for a_is_white in (True, False)
+    ]
+    results: list[GameResult] = []
+    futures = []
+    try:
+        if executor is None:
+            games = (_play_one(job) for job in jobs)
+        else:
+            futures = [executor.submit(_play_one, job) for job in jobs]
+            games = (future.result() for future in futures)
+        for game in games:
             results.append(game)
             if on_game is not None:
                 on_game(game)
+    except BaseException:
+        for future in futures:  # games not started yet are dropped (Ctrl+C, an engine bug)
+            future.cancel()
+        raise
     return results

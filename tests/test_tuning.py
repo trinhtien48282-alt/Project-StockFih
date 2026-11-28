@@ -4,7 +4,7 @@ import random
 import pytest
 
 from stockfih.engine.match import OPENINGS
-from stockfih.engine.tuning import SCALARS, mutate, tune
+from stockfih.engine.tuning import SCALARS, measure_noise, mutate, tune
 from stockfih.engine.weights import DEFAULT_WEIGHTS, EvalWeights
 
 
@@ -67,3 +67,17 @@ def test_tune_keeps_a_change_when_the_bar_is_met_and_reports_each_round():
     assert best is steps[0].weights
     assert best != DEFAULT_WEIGHTS
     assert seen == steps
+
+
+def test_measure_noise_reports_each_match():
+    seen = []
+    scores = measure_noise(DEFAULT_WEIGHTS, 2, on_match=seen.append, **FAST)
+    assert scores == [0.5, 0.5]  # ply-cap draws
+    assert seen == scores
+
+
+def test_measure_noise_rejects_bad_arguments():
+    with pytest.raises(ValueError):
+        measure_noise(DEFAULT_WEIGHTS, 0, **FAST)
+    with pytest.raises(ValueError):
+        measure_noise(DEFAULT_WEIGHTS, 1, depth=1, openings=(), max_plies=10)
