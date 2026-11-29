@@ -13,6 +13,8 @@ SHORTCUTS = (
     ("Ctrl+Shift+C", "Copy FEN"),
     ("Ctrl+I", "Game info"),
     ("Ctrl+E", "Play against StockFih"),
+    ("Ctrl+Shift+A", "Show analysis"),
+    ("Ctrl+M", "Mute commentary"),
     ("Ctrl+,", "Settings"),
     ("F1", "This list"),
 )

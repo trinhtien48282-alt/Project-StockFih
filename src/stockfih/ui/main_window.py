@@ -1,23 +1,34 @@
+import logging
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import chess
-from PySide6.QtCore import QByteArray, QSettings, QStandardPaths, QUrl
+from PySide6.QtCore import QByteArray, QSettings, QStandardPaths, Qt, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
+    QDockWidget,
     QHBoxLayout,
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from stockfih.chess.game import Game
+from stockfih.engine.analysis import Analysis, bar_fraction, describe, format_eval
+from stockfih.personality.session import CommentarySession
 from stockfih.personality.settings import PersonalitySettings
+from stockfih.profiles import rating
 from stockfih.profiles.player import Profile, ProfileStore
-from stockfih.profiles.statistics import compute
+from stockfih.profiles.recall import recall
+from stockfih.profiles.statistics import compute, outcome_for
+from stockfih.ui.analysis_panel import AnalysisPanel, EvalBar
+from stockfih.ui.analyzer import Analyzer
 from stockfih.ui.app_theme import apply_theme
 from stockfih.ui.avatar import load_avatar, save_avatar
 from stockfih.ui.chesscom_dialog import ChessComDialog
@@ -46,6 +57,7 @@ from stockfih.ui.sounds import Sounds
 from stockfih.ui.themes import PIECE_THEMES, SQUARE_THEMES
 
 DEFAULT_VS_ENGINE = False  # StockFih as the opponent, until a profile chooses otherwise
+DEFAULT_SHOW_ANALYSIS = False  # eval bar and search info, until a profile chooses otherwise
 
 # StockFih menu choices: (label, stored text). The stored text is what the profile keeps; a
 # stored value that is not in the list falls back to the default (stored data is external).
@@ -63,6 +75,24 @@ _CHOICE_DEFAULTS = {
     "think_min": str(int(DEFAULT_MIN_THINK)),
     "think_max": "",
 }
+MAX_PENDING = 4  # moves waiting for their evaluation; older ones are dropped
+
+
+@dataclass
+class _Pending:
+    # A move StockFih may comment on, waiting until the analyzer has measured the position
+    # before and after it (Phase 15.4).
+    board_ref: chess.Board  # the Game's board object when the move was made
+    stack: list[chess.Move]  # the game's moves up to and including this one
+    before: chess.Board
+    before_fen: str
+    after_fen: str
+    move: chess.Move
+    by: str  # "player" or "stockfih"
+    over: bool  # this move ended the game: nothing to analyse after it
+    result: str | None
+    player_color: str
+    player_elo: float | None
 
 
 class MainWindow(QMainWindow):
@@ -81,6 +111,15 @@ class MainWindow(QMainWindow):
         }
         self.personality = PersonalitySettings()
         self.vs_engine = DEFAULT_VS_ENGINE
+        self.show_analysis = DEFAULT_SHOW_ANALYSIS
+        self._tracked_board: chess.Board | None = None  # the board object of the current game
+        self._greeted = False
+        self._pending: list[_Pending] = []
+        try:
+            self.session: CommentarySession | None = CommentarySession()
+        except ValueError:  # a dialogue file is broken: the app still works, silently
+            logging.getLogger(__name__).exception("Commentary could not start")
+            self.session = None
         self._color_actions: dict[str, QAction] = {}
         self._engine_choices: dict[str, list[tuple[QAction, str]]] = {}
         self._last_saved: str | None = None  # PGN of the last game written to history
@@ -91,12 +130,35 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar()
         self.sidebar.setFixedWidth(240)
         self.engine_player = EnginePlayer(self)
+        self.analyzer = Analyzer(self)
+        self.eval_bar = EvalBar()
+        self.analysis_panel = AnalysisPanel()
+        self.commentary_view = QPlainTextEdit()
+        self.commentary_view.setReadOnly(True)
+        self.commentary_view.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # keep Left/Right for Undo/Redo
+        self.commentary_view.setPlaceholderText("StockFih comments here while you play against it.")
+        self._mute_box = QCheckBox("Mute commentary")
+        self._mute_box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._mute_box.clicked.connect(self._set_muted)
+        panel = QWidget()
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.addWidget(self._mute_box)
+        panel_layout.addWidget(self.commentary_view, 1)
+        self.commentary_dock = QDockWidget("Commentary", self)
+        self.commentary_dock.setObjectName("commentary")  # needed to save and restore its place
+        self.commentary_dock.setWidget(panel)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.commentary_dock)
         self.board.changed.connect(self._refresh)
         self.board.moved.connect(self._play_move_sound)
         self.board.moved.connect(self._record_game)
+        self.board.moved.connect(self._on_player_moved)
         self.engine_player.move_ready.connect(self._play_engine_move)
         self.engine_player.failed.connect(self._engine_failed)
         self.engine_player.thinking_changed.connect(self._show_info)
+        self.analyzer.result_ready.connect(self._show_analysis)
+        self.analyzer.failed.connect(self._analysis_failed)
+        self.analyzer.evaluated.connect(self._on_evaluated)
+        self.analyzer.analysis_lost.connect(self._on_analysis_lost)
 
         file_menu = self.menuBar().addMenu("File")
         for label, key, slot in (
@@ -133,6 +195,14 @@ class MainWindow(QMainWindow):
         self._engine_action.setCheckable(True)
         self._engine_action.setShortcut(QKeySequence("Ctrl+E"))
         self._engine_action.triggered.connect(self._toggle_engine)
+        self._analysis_action = stockfih_menu.addAction("Show analysis")
+        self._analysis_action.setCheckable(True)
+        self._analysis_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
+        self._analysis_action.triggered.connect(self._toggle_analysis)
+        self._mute_action = stockfih_menu.addAction("Mute commentary")
+        self._mute_action.setCheckable(True)
+        self._mute_action.setShortcut(QKeySequence("Ctrl+M"))
+        self._mute_action.triggered.connect(self._set_muted)
         stockfih_menu.addSeparator()
         self._add_choices(stockfih_menu, "Difficulty", "difficulty", _DIFFICULTY_OPTIONS)
         self._add_choices(stockfih_menu, "Think at least", "think_min", _MIN_THINK_OPTIONS)
@@ -147,6 +217,7 @@ class MainWindow(QMainWindow):
         settings_action = view.addAction("Settings...")
         settings_action.setShortcut(QKeySequence("Ctrl+,"))
         settings_action.triggered.connect(self._open_settings)
+        view.addAction(self.commentary_dock.toggleViewAction())
 
         help_menu = self.menuBar().addMenu("Help")
         help_action = help_menu.addAction("Keyboard shortcuts")
@@ -156,12 +227,13 @@ class MainWindow(QMainWindow):
 
         side = QVBoxLayout()
         side.addWidget(self.sidebar, 1)
+        side.addWidget(self.analysis_panel)
         controls = (
             ("New game", ("Ctrl+N",), self._act(self.game.new_game)),
             ("Restart", ("Ctrl+R",), self._act(self.game.restart)),
             ("Undo", ("Ctrl+Z", "Left"), self._act(self.game.undo)),
             ("Redo", ("Ctrl+Y", "Right"), self._act(self.game.redo, forward=True)),
-            ("Flip board", ("F",), self.board.flip),
+            ("Flip board", ("F",), self._flip),
         )
         for label, keys, slot in controls:
             button = QPushButton(f"{label} ({keys[0]})")
@@ -172,6 +244,7 @@ class MainWindow(QMainWindow):
 
         root = QWidget()
         layout = QHBoxLayout(root)
+        layout.addWidget(self.eval_bar)
         layout.addWidget(self.board, 1)
         layout.addLayout(side)
         self.setCentralWidget(root)
@@ -179,14 +252,19 @@ class MainWindow(QMainWindow):
         if not (
             isinstance(saved, (QByteArray, bytes)) and self.restoreGeometry(QByteArray(saved))
         ):
-            self.resize(1000, 760)
+            self.resize(1260, 760)
+        state = self.settings.value("state")
+        if isinstance(state, (QByteArray, bytes)):
+            self.restoreState(QByteArray(state))
         self._apply_prefs()
         self._show_profile()
         self._refresh()
 
     def closeEvent(self, event) -> None:
         self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("state", self.saveState())
         self.engine_player.shutdown()  # wait for a search in progress, so no thread outlives us
+        self.analyzer.shutdown()
         self.store.close()
         super().closeEvent(event)
 
@@ -219,6 +297,8 @@ class MainWindow(QMainWindow):
         self._apply_prefs()
         self._show_profile()
         self._sync_engine()  # this profile may play against StockFih, or as the other colour
+        self._sync_analysis()  # and may have the analysis on or off
+        self._sync_commentary()
 
     def _fill_switch_menu(self) -> None:
         self._switch_menu.clear()
@@ -282,6 +362,14 @@ class MainWindow(QMainWindow):
         self.store.add_game(
             self.profile.id, pgn, self.game.result(), info["White"], info["Black"], self._color()
         )
+        # A game against StockFih also moves the player's StockFih rating. The opponent's
+        # number is the personality setting "StockFih assumed rating": it is set by the user,
+        # not measured, so without it no rated result is stored.
+        elo = self.personality.stockfih_elo
+        if self.vs_engine and elo:
+            score = rating.SCORES.get(outcome_for(self.game.result(), self._color()))
+            if score is not None:
+                self.store.add_rated_result(self.profile.id, float(elo), score)
 
     def _chesscom_lookup(self) -> None:
         ChessComDialog(self).exec()
@@ -332,6 +420,7 @@ class MainWindow(QMainWindow):
         self._flag("sound", self.sounds, "enabled", new["sound"])
         self.personality = new["personality"]
         self.store.set_pref(self.profile.id, "personality", self.personality.to_json())
+        self._apply_personality()
 
     def _flag(self, key: str, target, attr: str, on: bool) -> None:
         setattr(target, attr, on)
@@ -348,12 +437,17 @@ class MainWindow(QMainWindow):
             self.store.pref(self.profile.id, "vs_engine", "1" if DEFAULT_VS_ENGINE else "0") == "1"
         )
         self._engine_action.setChecked(self.vs_engine)
+        self.show_analysis = (
+            self.store.pref(self.profile.id, "analysis", "1" if DEFAULT_SHOW_ANALYSIS else "0") == "1"
+        )
+        self._analysis_action.setChecked(self.show_analysis)
         for key, entries in self._engine_choices.items():
             current = self._engine_choice(key)
             for action, text in entries:
                 action.setChecked(text == current)
         self._configure_engine()
         self.personality = PersonalitySettings.from_json(self.store.pref(self.profile.id, "personality"))
+        self._apply_personality()
         self._color_actions[self._color()].setChecked(True)
         self._apply_themes()
 
@@ -364,6 +458,8 @@ class MainWindow(QMainWindow):
     def _set_color(self, color: str) -> None:
         self.store.set_pref(self.profile.id, "color", color)
         self._sync_engine()  # StockFih now plays the other side
+        self._sync_analysis()
+        self._sync_commentary()
 
     def _show_stats(self) -> None:
         games = self.store.games(self.profile.id)
@@ -443,6 +539,8 @@ class MainWindow(QMainWindow):
     def _toggle_engine(self, on: bool) -> None:
         self._flag("vs_engine", self, "vs_engine", on)
         self._sync_engine()
+        self._sync_analysis()
+        self._sync_commentary()
 
     def _play_engine_move(self, move: chess.Move) -> None:
         # The position may have changed while the engine thought; never play a stale move.
@@ -452,6 +550,7 @@ class MainWindow(QMainWindow):
         self.board.refresh(animate=True)
         self._play_move_sound()
         self._record_game()
+        self._commentary_move("stockfih")
 
     def _engine_failed(self, message: str) -> None:
         # Switch StockFih off so the board is never left locked on its turn.
@@ -459,6 +558,178 @@ class MainWindow(QMainWindow):
         self._flag("vs_engine", self, "vs_engine", False)
         self._sync_engine()
         QMessageBox.warning(self, "StockFih", f"The engine failed, so it was switched off.\n{message}")
+
+    # --- analysis: eval bar, best move, search info (Phase 15.3) ---
+
+    def _toggle_analysis(self, on: bool) -> None:
+        self._flag("analysis", self, "show_analysis", on)
+        self._sync_analysis()
+
+    def _flip(self) -> None:
+        self.board.flip()
+        self.eval_bar.set_flipped(self.board.flipped)
+
+    def _sync_analysis(self) -> None:
+        # Call after anything that can change the position. Analysis runs only while the player
+        # may move: while StockFih is to move its own search has the CPU, and a finished game
+        # has nothing to analyse.
+        on = self.show_analysis
+        self.eval_bar.setVisible(on)
+        self.analysis_panel.setVisible(on)
+        if not on:
+            self.analyzer.cancel()
+            return
+        if self.game.outcome() is not None or self._engine_due():
+            self.analyzer.cancel()
+            self.analysis_panel.setText(
+                "Game over." if self.game.outcome() is not None else "StockFih is to move."
+            )
+            return
+        if self.analyzer.request(self.game.board):
+            self.analysis_panel.setText("Analyzing...")  # the bar keeps its value until the new one lands
+
+    def _show_analysis(self, result: Analysis) -> None:
+        if result.fen != self.game.board.fen():
+            return  # the position changed after this was asked for
+        self.eval_bar.set_value(
+            bar_fraction(result.white_cp), format_eval(result.white_cp), animate=self.board.animate
+        )
+        self.analysis_panel.setText(describe(result))
+
+    def _analysis_failed(self, message: str) -> None:
+        self.analysis_panel.setText(f"Analysis failed: {message}")
+
+    # --- commentary (Phase 15.4) ---
+    # StockFih comments only while you play against it. A move is described at once from the
+    # board; it is JUDGED (blunder, mistake...) only when the analyzer has measured the position
+    # before and after it at the same depth. No measurement, no judgement.
+
+    def _commentary_active(self) -> bool:
+        return self.session is not None and self.vs_engine and not self.personality.muted
+
+    def _apply_personality(self) -> None:
+        self._mute_action.setChecked(self.personality.muted)
+        self._mute_box.setChecked(self.personality.muted)
+        if self.session is None:
+            return
+        try:
+            self.session.configure(self.personality)
+        except ValueError:
+            logging.getLogger(__name__).exception("Commentary settings could not be applied")
+
+    def _set_muted(self, on: bool) -> None:
+        self.personality = replace(self.personality, muted=on)
+        self.store.set_pref(self.profile.id, "personality", self.personality.to_json())
+        self._apply_personality()
+
+    def _say(self, text: str, ply: int | None = None) -> None:
+        self.commentary_view.appendPlainText(f"[{ply}] {text}" if ply else text)
+
+    def _player_elo(self) -> float | None:
+        return rating.current(self.store.rating_history(self.profile.id))
+
+    def _sync_commentary(self) -> None:
+        # Call after anything that can start a new game or change the sides. A new game is a new
+        # board object (new game, restart, FEN, PGN); Undo and Redo keep the same one.
+        board = self.game.board
+        if board is not self._tracked_board:
+            self._tracked_board = board
+            self._pending.clear()
+            self._greeted = False
+            if self.session is not None:
+                self.session.reset(not self._human_color())
+            if self.commentary_view.toPlainText():
+                self._say("--- new game ---")
+        if self.session is None:
+            return
+        self.session.set_stockfih_color(not self._human_color())
+        if (
+            not self._greeted
+            and self._commentary_active()
+            and not board.move_stack
+            and not self.game._redo
+            and self.game.outcome() is None
+        ):
+            self._greeted = True
+            habit, streak = recall(self.store, self.profile.id, self._color())
+            line = self.session.start_line(habit, streak, self._player_elo())
+            if line:
+                self._say(line)
+
+    def _on_player_moved(self) -> None:
+        self._commentary_move("player")
+
+    def _commentary_move(self, by: str) -> None:
+        if not self._commentary_active():
+            return
+        board = self.game.board
+        if not board.move_stack:
+            return
+        before = board.copy()
+        move = before.pop()
+        over = self.game.outcome() is not None
+        self._pending.append(
+            _Pending(
+                board_ref=board,
+                stack=list(board.move_stack),
+                before=before,
+                before_fen=before.fen(),
+                after_fen=board.fen(),
+                move=move,
+                by=by,
+                over=over,
+                result=self.game.result() if over else None,
+                player_color=self._color(),
+                player_elo=self._player_elo(),
+            )
+        )
+        del self._pending[:-MAX_PENDING]
+        self.analyzer.ensure(before)
+        if not over:  # a finished game has no position left to analyse
+            self.analyzer.ensure(board)
+        self._resolve_pending()
+
+    def _on_evaluated(self, _result=None) -> None:
+        self._resolve_pending()
+
+    def _on_analysis_lost(self, _fen: str = "") -> None:
+        self._resolve_pending()
+
+    def _still_in_game(self, item: _Pending) -> bool:
+        board = self.game.board
+        return board is item.board_ref and board.move_stack[: len(item.stack)] == item.stack
+
+    def _resolve_pending(self) -> None:
+        # Oldest first, so lines come out in game order.
+        while self._pending:
+            item = self._pending[0]
+            a = self.analyzer.cached(item.before_fen)
+            b = None if item.over else self.analyzer.cached(item.after_fen)
+            if a is None and not self.analyzer.is_lost(item.before_fen):
+                return
+            if not item.over and b is None and not self.analyzer.is_lost(item.after_fen):
+                return
+            self._pending.pop(0)
+            if self.session is None or not self._commentary_active() or not self._still_in_game(item):
+                continue
+            # A judgement needs both scores from the same depth: otherwise say nothing about quality.
+            comparable = a is not None and b is not None and a.depth == b.depth
+            try:
+                line = self.session.move_line(
+                    item.before,
+                    item.move,
+                    item.by,
+                    a.white_cp if comparable else None,
+                    b.white_cp if comparable else None,
+                    item.result,
+                    item.player_color,
+                    item.player_elo,
+                )
+            except ValueError:
+                logging.getLogger(__name__).exception("Commentary failed")
+                continue
+            if line:
+                self._say(line, len(item.stack))
 
     # --- game ---
 
@@ -538,3 +809,5 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(self.game.title())
         self._show_info()
         self._sync_engine()
+        self._sync_analysis()
+        self._sync_commentary()
