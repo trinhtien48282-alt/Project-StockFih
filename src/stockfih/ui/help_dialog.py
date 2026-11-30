@@ -15,6 +15,7 @@ SHORTCUTS = (
     ("Ctrl+E", "Play against StockFih"),
     ("Ctrl+Shift+A", "Show analysis"),
     ("Ctrl+M", "Mute commentary"),
+    ("Ctrl+Shift+R", "Review game"),
     ("Ctrl+,", "Settings"),
     ("F1", "This list"),
 )

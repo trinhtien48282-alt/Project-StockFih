@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from stockfih.chess import pgn as pgn_io
 from stockfih.chess.game import Game
 from stockfih.engine.analysis import Analysis, bar_fraction, describe, format_eval
 from stockfih.personality.session import CommentarySession
@@ -39,6 +40,7 @@ from stockfih.ui.engine_player import (
     EnginePlayer,
 )
 from stockfih.ui.leaderboard_dialog import LeaderboardDialog
+from stockfih.ui.review_dialog import ReviewDialog
 from stockfih.ui.chessboard import BoardWidget
 from stockfih.ui.games_dialog import ask_chesscom_pgn
 from stockfih.ui.help_dialog import show_shortcuts
@@ -203,6 +205,9 @@ class MainWindow(QMainWindow):
         self._mute_action.setCheckable(True)
         self._mute_action.setShortcut(QKeySequence("Ctrl+M"))
         self._mute_action.triggered.connect(self._set_muted)
+        review_action = stockfih_menu.addAction("Review game...")
+        review_action.setShortcut(QKeySequence("Ctrl+Shift+R"))
+        review_action.triggered.connect(self._review_game)
         stockfih_menu.addSeparator()
         self._add_choices(stockfih_menu, "Difficulty", "difficulty", _DIFFICULTY_OPTIONS)
         self._add_choices(stockfih_menu, "Think at least", "think_min", _MIN_THINK_OPTIONS)
@@ -730,6 +735,20 @@ class MainWindow(QMainWindow):
                 continue
             if line:
                 self._say(line, len(item.stack))
+
+    # --- game review (Phase 16.1) ---
+
+    def _review_game(self) -> None:
+        # Reviews the whole game, including moves that Undo stepped back over.
+        try:
+            board, moves, _headers = pgn_io.import_pgn(self.game.export_pgn())
+        except ValueError as error:
+            QMessageBox.warning(self, "Game review", str(error))
+            return
+        if not moves:
+            QMessageBox.information(self, "Game review", "There are no moves to review yet.")
+            return
+        ReviewDialog(self, board, moves).exec()
 
     # --- game ---
 
